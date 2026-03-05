@@ -1,0 +1,91 @@
+#!/bin/sh
+# ──────────────────────────────────────────────────────────────
+# AI-Native CI/CD – post-commit hook (copy-paste template)
+# ──────────────────────────────────────────────────────────────
+#
+# HOW TO USE:
+#   1. Copy this file into YOUR repo:
+#        cp /path/to/ai_native_cicd/hooks/post-commit  YOUR_REPO/.git/hooks/post-commit
+#   2. Make it executable:
+#        chmod +x YOUR_REPO/.git/hooks/post-commit
+#   3. Start the CI API server:
+#        cd /path/to/ai_native_cicd && python cli.py serve
+#   4. Now every commit in YOUR_REPO triggers the CI pipeline!
+#
+# TO REMOVE:
+#   Just delete YOUR_REPO/.git/hooks/post-commit
+#
+# ──────────────────────────────────────────────────────────────
+
+# ★ EDIT THIS to match where your CI API is running
+AI_CICD_API="http://localhost:8000"
+
+# ── Gather commit metadata ──────────────────────────────────
+COMMIT_HASH=$(git rev-parse HEAD 2>/dev/null)
+SHORT_HASH=$(git rev-parse --short HEAD 2>/dev/null)
+BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+COMMIT_MSG=$(git log -1 --pretty=%B 2>/dev/null)
+REPO_NAME=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")
+REPO_PATH=$(git rev-parse --show-toplevel 2>/dev/null)
+
+# Get the diff introduced by this commit
+DIFF=$(git diff HEAD~1..HEAD 2>/dev/null)
+
+# If this is the very first commit, diff against empty tree
+if [ -z "$DIFF" ]; then
+    DIFF=$(git diff 4b825dc642cb6eb9a060e54bf899d8b2 HEAD 2>/dev/null)
+fi
+
+echo ""
+echo "╔══════════════════════════════════════════════════════╗"
+echo "║  AI-Native CI/CD – analyzing commit $SHORT_HASH        ║"
+echo "╚══════════════════════════════════════════════════════╝"
+echo ""
+
+# ── Check if the API server is reachable ────────────────────
+if ! curl -s --connect-timeout 2 "$AI_CICD_API/health" > /dev/null 2>&1; then
+    echo "⚠  CI server not running at $AI_CICD_API"
+    echo "   Start it with:  python cli.py serve"
+    echo "   Skipping CI for this commit."
+    echo ""
+    exit 0
+fi
+
+# ── POST commit data to the CI system ──────────────────────
+PAYLOAD=$(cat <<EOF_JSON
+{
+    "repo_name": "$REPO_NAME",
+    "repo_path": "$REPO_PATH",
+    "commit_hash": "$COMMIT_HASH",
+    "branch": "$BRANCH",
+    "commit_message": "$(echo "$COMMIT_MSG" | head -1 | sed 's/"/\\"/g')",
+    "diff_text": $(echo "$DIFF" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))" 2>/dev/null || echo '""')
+}
+EOF_JSON
+)
+
+RESPONSE=$(curl -s -X POST "$AI_CICD_API/hook/commit" \
+    -H "Content-Type: application/json" \
+    -d "$PAYLOAD" 2>/dev/null)
+
+if [ $? -eq 0 ] && [ -n "$RESPONSE" ]; then
+    # Parse the JSON response
+    STATUS=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('success','unknown'))" 2>/dev/null)
+    TOTAL=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('total_tests',0))" 2>/dev/null)
+    PASSED=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('passed',0))" 2>/dev/null)
+    DURATION=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('total_duration','?'))" 2>/dev/null)
+    PASS_RATE=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('pass_rate','?'))" 2>/dev/null)
+
+    if [ "$STATUS" = "True" ]; then
+        echo "✅  CI PASSED"
+    else
+        echo "❌  CI FAILED"
+    fi
+    echo "   Tests: $PASSED/$TOTAL passed ($PASS_RATE)"
+    echo "   Duration: $DURATION"
+    echo "   Dashboard: http://localhost:5173"
+else
+    echo "⚠  Could not reach CI server. Results may not have been recorded."
+fi
+
+echo ""

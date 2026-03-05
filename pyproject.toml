@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "ai-native-cicd"
+version = "0.1.0"
+description = "AI-Native CI/CD System with risk-aware PR analysis, dynamic test selection, and AI failure explanation"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["example_project/tests"]
+pythonpath = ["example_project"]

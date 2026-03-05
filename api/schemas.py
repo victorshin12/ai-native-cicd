@@ -1,0 +1,86 @@
+"""Pydantic schemas for the CI/CD API."""
+
+from pydantic import BaseModel, Field
+from datetime import datetime
+
+
+class PRSubmission(BaseModel):
+    """PR submission request."""
+
+    title: str = Field(..., description="PR title")
+    description: str = Field("", description="PR description")
+    base_branch: str = Field("main", description="Base branch to compare against")
+    head_branch: str = Field("", description="Head branch with changes")
+    diff_text: str = Field("", description="Raw diff text (alternative to branch-based diff)")
+    run_all_tests: bool = Field(True, description="Whether to run all tests")
+
+
+class TestRunRequest(BaseModel):
+    """Request to run tests."""
+
+    test_files: list[str] = Field(default_factory=list, description="Specific test files to run")
+    run_all: bool = Field(True, description="Run all tests")
+
+
+class PipelineStatus(BaseModel):
+    """Pipeline status response."""
+
+    run_id: str
+    status: str  # "running", "passed", "failed"
+    total_tests: int = 0
+    passed: int = 0
+    failed: int = 0
+    errors: int = 0
+    skipped: int = 0
+    pass_rate: float = 0.0
+    duration: float = 0.0
+    timestamp: str = ""
+
+
+class DiffAnalysisResponse(BaseModel):
+    """Response for diff analysis."""
+
+    changed_source_files: list[str]
+    changed_test_files: list[str]
+    mapped_test_files: list[str]
+    unmapped_files: list[str]
+    confidence: float
+    total_tests_to_run: int
+    all_tests_count: int
+    mapping_details: dict[str, list[str]] = {}
+
+
+class ReportResponse(BaseModel):
+    """Response for report generation."""
+
+    report_type: str
+    report_path: str
+    summary: dict
+
+
+class HookCommitRequest(BaseModel):
+    """Request from a post-commit hook."""
+
+    repo_name: str = Field("", description="Name of the repository")
+    repo_path: str = Field("", description="Absolute path to the repository")
+    commit_hash: str = Field("", description="Full commit hash")
+    branch: str = Field("", description="Branch name")
+    commit_message: str = Field("", description="First line of commit message")
+    diff_text: str = Field("", description="Diff introduced by the commit")
+
+
+class ConnectedRepo(BaseModel):
+    """A repository connected via hook."""
+
+    name: str
+    path: str
+    connected_at: str
+    api_url: str = "http://localhost:8000"
+
+
+class HealthResponse(BaseModel):
+    """Health check response."""
+
+    status: str = "healthy"
+    version: str = "0.1.0"
+    timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
