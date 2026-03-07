@@ -65,7 +65,7 @@ class CIRunner:
         print(f"{'='*60}")
         print(f"\n▶ Running tests...")
 
-        result = self._execute_pytest(cmd)
+        result = self._execute_pytest(cmd, repo_path=repo_path)
         total_duration = time.time() - start_time
 
         # Parse results

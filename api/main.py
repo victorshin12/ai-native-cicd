@@ -255,6 +255,7 @@ async def hook_commit(request: HookCommitRequest):
             commit_hash=request.commit_hash[:8] if request.commit_hash else "hook",
             branch=request.branch or "unknown",
             commit_message=request.commit_message or "",
+            repo_path=request.repo_path or None,
         )
 
         # Generate report
