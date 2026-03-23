@@ -78,6 +78,16 @@ function App() {
 
   const latestRun = sortedRuns[0];
 
+  const risk = diffResult?.risk ?? null;
+  const riskBadge =
+    risk?.level === "critical"
+      ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+      : risk?.level === "high"
+        ? "bg-orange-500/15 text-orange-300 border-orange-500/30"
+        : risk?.level === "medium"
+          ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+          : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+
   return (
     <Layout>
       <StatsGrid>
@@ -134,6 +144,19 @@ function App() {
               <span className="font-semibold text-emerald-300">
                 {(diffResult.confidence * 100).toFixed(0)}%
               </span>{" "}
+              {risk && (
+                <>
+                  • Risk:{" "}
+                  <span className="font-mono text-slate-100">
+                    {risk.score}/100
+                  </span>{" "}
+                  <span
+                    className={`ml-1 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${riskBadge}`}
+                  >
+                    {risk.level.toUpperCase()}
+                  </span>
+                </>
+              )}{" "}
               • Tests to run:{" "}
               <span className="font-mono">
                 {diffResult.total_tests_to_run} / {diffResult.all_tests_count}
@@ -180,6 +203,56 @@ function App() {
                 )}
               </ul>
             </div>
+            {risk && (
+              <div className="md:col-span-2 rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="text-[11px] font-semibold text-slate-100">
+                    Risk scoring engine
+                  </div>
+                  <span className="text-[11px] text-slate-400">
+                    Score{" "}
+                    <span className="font-mono text-slate-100">
+                      {risk.score}/100
+                    </span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${riskBadge}`}
+                  >
+                    {risk.level.toUpperCase()}
+                  </span>
+                  {risk.model && (
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      model={risk.model}
+                    </span>
+                  )}
+                  {risk.breaking_change_likely && (
+                    <span className="text-[10px] font-semibold text-rose-300">
+                      breaking-change likely
+                    </span>
+                  )}
+                  <span className="text-[10px] text-slate-500">
+                    confidence {(risk.confidence * 100).toFixed(0)}%
+                  </span>
+                </div>
+                {risk.explanation && (
+                  <p className="mt-2 text-[11px] text-slate-300">
+                    {risk.explanation}
+                  </p>
+                )}
+                {risk.signals?.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {risk.signals.slice(0, 8).map((s) => (
+                      <span
+                        key={s}
+                        className="rounded-full border border-slate-800/80 bg-slate-900/60 px-2 py-0.5 text-[10px] text-slate-300"
+                      >
+                        {s}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </Panel>
@@ -254,11 +327,13 @@ function App() {
                 <tr>
                   <th className="px-3 py-2 text-left font-medium">Run</th>
                   <th className="px-3 py-2 text-left font-medium">Branch</th>
+                  <th className="px-3 py-2 text-left font-medium">Risk</th>
                   <th className="px-3 py-2 text-left font-medium">Status</th>
                   <th className="px-3 py-2 text-left font-medium">
                     Tests (pass rate)
                   </th>
                   <th className="px-3 py-2 text-left font-medium">Duration</th>
+                  <th className="px-3 py-2 text-left font-medium">Runtime Saved</th>
                   <th className="px-3 py-2 text-left font-medium">Timestamp</th>
                   <th className="px-3 py-2 text-left font-medium">Report</th>
                 </tr>
@@ -285,6 +360,58 @@ function App() {
                       <td className="px-3 py-2 text-[11px] text-slate-300">
                         {run.branch || "—"}
                       </td>
+                      <td className="px-3 py-2 text-[11px]">
+                        {typeof run.risk_score === "number" && run.risk_level ? (
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-slate-100">
+                                {run.risk_score}/100
+                              </span>
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                  run.risk_level === "critical"
+                                    ? "bg-rose-500/15 text-rose-300 border-rose-500/30"
+                                    : run.risk_level === "high"
+                                      ? "bg-orange-500/15 text-orange-300 border-orange-500/30"
+                                      : run.risk_level === "medium"
+                                        ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                        : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                }`}
+                              >
+                                {run.risk_level.toUpperCase()}
+                              </span>
+                              {run.risk_breaking_change_likely ? (
+                                <span className="text-[10px] font-semibold text-rose-300">
+                                  breaking
+                                </span>
+                              ) : null}
+                            </div>
+
+                            {run.risk_signals && run.risk_signals.length > 0 ? (
+                              <div
+                                className="text-[10px] text-slate-400 truncate"
+                                title={`Signals:\n${run.risk_signals.join("\n")}${
+                                  run.risk_model ? `\nModel: ${run.risk_model}` : ""
+                                }${run.risk_explanation ? `\n\n${run.risk_explanation}` : ""}`}
+                              >
+                                {(() => {
+                                  const preview = run.risk_signals!.slice(0, 2);
+                                  const remaining =
+                                    run.risk_signals!.length - preview.length;
+                                  const suffix =
+                                    remaining > 0 ? ` +${remaining} more` : "";
+                                  const modelSuffix = run.risk_model
+                                    ? ` (${run.risk_model})`
+                                    : "";
+                                  return `${preview.join(" • ")}${suffix}${modelSuffix}`;
+                                })()}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
+                      </td>
                       <td className="px-3 py-2">
                         {run.success ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
@@ -310,6 +437,27 @@ function App() {
                       </td>
                       <td className="px-3 py-2 text-slate-200">
                         {run.total_duration}
+                      </td>
+                      <td className="px-3 py-2">
+                        {typeof run.runtime_saved_pct === "number" ? (
+                          <div className="flex flex-col">
+                            <span
+                              className={`font-mono ${
+                                run.runtime_saved_pct >= 0
+                                  ? "text-emerald-300"
+                                  : "text-rose-300"
+                              }`}
+                            >
+                              {run.runtime_saved_pct.toFixed(1)}%
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {run.selected_test_count ?? "—"}/
+                              {run.full_test_count ?? "—"} tests
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-slate-400 whitespace-nowrap">
                         {run.timestamp}

@@ -215,10 +215,30 @@ AI-Native CI/CD – analyzing commit <short_hash>
    Tests: X/X passed (YY.Y%)
    Duration: 0.XXXs
    Dashboard: http://localhost:5173
+   Risk: <score> (<level>) [<model>]
+   Risk Signals: <signal_1> | <signal_2> | ...
 ```
 
 - The API server logs a `POST /hook/commit` and a new pipeline run (with a generated run_id).
 - A new `ci_reports/run_<run_id>.json` is created.
+
+#### Dynamic Test Selection (hook-triggered runs)
+For commits triggered via the connected repo git hook (`/hook/commit`), the system performs **Dynamic Test Selection**:
+
+- Parse the commit diff into `FileDiff` objects (`diff_analyzer/parser.py`).
+- Build candidate tests using `TestMapper` (`diff_analyzer/mapper.py`) but **scoped to the connected repo**.
+- Apply fallback to run the full suite when:
+  - `risk.level` is `critical`, OR
+  - `mapping.confidence < 0.25`, OR
+  - no candidate tests are found.
+- If fallback is not triggered:
+  - use the LLM test selector (`diff_analyzer/llm_test_selector.py`) to choose a subset of candidate tests
+  - fall back to full suite if the LLM returns an empty/low-confidence selection.
+
+Runtime comparison:
+- The API measures a **full-suite runtime first** (not recorded), then runs the subset (or full fallback).
+- It computes `runtime_saved_pct` as:
+  - `(full_suite_duration - subset_duration) / full_suite_duration * 100`
 
 On the dashboard:
 
@@ -311,7 +331,7 @@ Modify `diff_analyzer/mapper.py`:
 The API responses for mapping are:
 
 - `POST /diff/analyze` (for the prototype UI).
-- `POST /hook/commit` (internal; currently uses mapping but still runs all tests).
+- `POST /hook/commit` (internal; uses mapping + LLM test selection with fallback, and computes runtime savings).
 
 ### 7.3 UI Changes
 

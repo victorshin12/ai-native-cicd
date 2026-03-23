@@ -38,6 +38,17 @@ class PipelineMetrics:
     commit_hash: str = ""
     branch: str = ""
     commit_message: str = ""
+    # Optional risk scoring info persisted with the run (for hook-triggered commits)
+    risk: dict | None = None
+
+    # Dynamic test selection metrics
+    # - selection_mode: "full" means the full suite was executed
+    # - selection_mode: "subset" means only selected tests were executed
+    selection_mode: str = "full"
+    selected_test_count: int = 0
+    full_test_count: int = 0
+    full_suite_duration: float | None = None
+    runtime_saved_pct: float | None = None
 
     @property
     def pass_rate(self) -> float:
@@ -50,7 +61,7 @@ class PipelineMetrics:
         return self.failed == 0 and self.errors == 0
 
     def summary(self) -> dict:
-        return {
+        out = {
             "run_id": self.run_id,
             "timestamp": self.timestamp,
             "total_tests": self.total_tests,
@@ -64,7 +75,25 @@ class PipelineMetrics:
             "commit_hash": self.commit_hash,
             "branch": self.branch,
             "commit_message": self.commit_message,
+            "selection_mode": self.selection_mode,
+            "selected_test_count": self.selected_test_count,
+            "full_test_count": self.full_test_count if self.full_test_count else None,
+            "full_suite_duration": (
+                f"{self.full_suite_duration:.3f}s" if self.full_suite_duration is not None else None
+            ),
+            "runtime_saved_pct": self.runtime_saved_pct,
         }
+        if isinstance(self.risk, dict):
+            # Keep history payload small and consistent.
+            out["risk_score"] = self.risk.get("score")
+            out["risk_level"] = self.risk.get("level")
+            out["risk_breaking_change_likely"] = self.risk.get("breaking_change_likely")
+            # Expose risk details so the frontend can display LLM results per run.
+            out["risk_model"] = self.risk.get("model")
+            out["risk_confidence"] = self.risk.get("confidence")
+            out["risk_signals"] = self.risk.get("signals", [])
+            out["risk_explanation"] = self.risk.get("explanation")
+        return out
 
 
 class MetricsCollector:
@@ -152,6 +181,12 @@ class MetricsCollector:
             "branch": metrics.branch,
             "commit_message": metrics.commit_message,
             "pass_rate": metrics.pass_rate,
+            "risk": metrics.risk,
+            "selection_mode": metrics.selection_mode,
+            "selected_test_count": metrics.selected_test_count,
+            "full_test_count": metrics.full_test_count,
+            "full_suite_duration": metrics.full_suite_duration,
+            "runtime_saved_pct": metrics.runtime_saved_pct,
             "test_metrics": [
                 {
                     "test_name": tm.test_name,
@@ -197,6 +232,12 @@ class MetricsCollector:
                     commit_hash=data.get("commit_hash", ""),
                     branch=data.get("branch", ""),
                     commit_message=data.get("commit_message", ""),
+                    risk=data.get("risk"),
+                    selection_mode=data.get("selection_mode", "full"),
+                    selected_test_count=data.get("selected_test_count", data.get("total_tests", 0)),
+                    full_test_count=data.get("full_test_count", 0),
+                    full_suite_duration=data.get("full_suite_duration"),
+                    runtime_saved_pct=data.get("runtime_saved_pct"),
                 )
                 self._history.append(metrics)
             except (json.JSONDecodeError, KeyError):

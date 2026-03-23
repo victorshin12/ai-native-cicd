@@ -50,6 +50,24 @@ class DiffAnalysisResponse(BaseModel):
     mapping_details: dict[str, list[str]] = {}
 
 
+class RiskScore(BaseModel):
+    """LLM/heuristic risk scoring output."""
+
+    score: int = Field(..., ge=0, le=100)
+    level: str = Field(..., description="low|medium|high|critical")
+    breaking_change_likely: bool = False
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    signals: list[str] = Field(default_factory=list)
+    explanation: str = Field("", description="Human-readable justification")
+    model: str | None = None
+
+
+class DiffAnalysisWithRiskResponse(DiffAnalysisResponse):
+    """Diff analysis with risk scoring."""
+
+    risk: RiskScore | None = None
+
+
 class ReportResponse(BaseModel):
     """Response for report generation."""
 

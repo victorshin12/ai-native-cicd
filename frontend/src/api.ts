@@ -16,6 +16,18 @@ export interface PipelineSummary {
   commit_hash: string;
   branch: string;
   commit_message?: string;
+  risk_score?: number | null;
+  risk_level?: RiskLevel | null;
+  risk_breaking_change_likely?: boolean | null;
+  risk_model?: string | null;
+  risk_confidence?: number | null;
+  risk_signals?: string[];
+  risk_explanation?: string | null;
+  selection_mode?: "full" | "subset" | null;
+  selected_test_count?: number | null;
+  full_test_count?: number | null;
+  full_suite_duration?: string | null;
+  runtime_saved_pct?: number | null;
 }
 
 export interface HistoryResponse {
@@ -32,6 +44,19 @@ export interface DiffAnalysis {
   total_tests_to_run: number;
   all_tests_count: number;
   mapping_details: Record<string, string[]>;
+  risk?: RiskScore | null;
+}
+
+export type RiskLevel = "low" | "medium" | "high" | "critical";
+
+export interface RiskScore {
+  score: number; // 0-100
+  level: RiskLevel;
+  breaking_change_likely: boolean;
+  confidence: number; // 0.0-1.0
+  signals: string[];
+  explanation: string;
+  model?: string | null;
 }
 
 export async function fetchMetricsHistory(): Promise<HistoryResponse> {

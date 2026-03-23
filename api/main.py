@@ -9,6 +9,7 @@ from .schemas import (
     TestRunRequest,
     PipelineStatus,
     DiffAnalysisResponse,
+    DiffAnalysisWithRiskResponse,
     ReportResponse,
     HealthResponse,
     HookCommitRequest,
@@ -21,8 +22,10 @@ from ci_engine.config import CIConfig
 from ci_engine.runner import CIRunner
 from ci_engine.metrics import MetricsCollector
 from ci_engine.report import ReportGenerator
+from ci_engine.risk_scoring import score_risk
 from diff_analyzer.parser import DiffParser
 from diff_analyzer.mapper import TestMapper
+from diff_analyzer.llm_test_selector import select_tests_llm
 
 app = FastAPI(
     title="AI-Native CI/CD System",
@@ -53,6 +56,20 @@ test_mapper = TestMapper(
 )
 metrics_collector = MetricsCollector(config.report_dir)
 report_generator = ReportGenerator(metrics_collector)
+
+
+def _detect_test_dir(repo_path: str, fallback: str) -> str:
+    """
+    Best-effort detection for where pytest tests live in a connected repo.
+
+    The mapper expects `test_dir` to be relative to `project_root`.
+    """
+    repo = Path(repo_path)
+    if (repo / "tests").is_dir():
+        return "tests"
+    if (repo / "example_project" / "tests").is_dir():
+        return "example_project/tests"
+    return fallback
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -144,16 +161,16 @@ async def run_tests(request: TestRunRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@app.post("/diff/analyze", response_model=DiffAnalysisResponse)
+@app.post("/diff/analyze", response_model=DiffAnalysisWithRiskResponse)
 async def analyze_diff(pr: PRSubmission):
-    """Analyze a diff and return file-to-test mapping (without running tests)."""
+    """Analyze a diff and return file-to-test mapping + risk scoring."""
     try:
         if pr.diff_text:
             file_diffs = diff_parser.parse_diff_text(pr.diff_text)
         elif pr.head_branch:
             file_diffs = diff_parser.get_diff_between_branches(pr.base_branch, pr.head_branch)
         else:
-            return DiffAnalysisResponse(
+            return DiffAnalysisWithRiskResponse(
                 changed_source_files=[],
                 changed_test_files=[],
                 mapped_test_files=[],
@@ -161,11 +178,21 @@ async def analyze_diff(pr: PRSubmission):
                 confidence=1.0,
                 total_tests_to_run=0,
                 all_tests_count=len(test_mapper.get_all_test_files()),
+                risk={
+                    "score": 0,
+                    "level": "low",
+                    "breaking_change_likely": False,
+                    "confidence": 0.9,
+                    "signals": [],
+                    "explanation": "Risk score **0/100** (low). No changes detected.",
+                    "model": "heuristic",
+                },
             )
 
         mapping = test_mapper.map_changes_to_tests(file_diffs)
+        risk = score_risk(file_diffs)
 
-        return DiffAnalysisResponse(
+        return DiffAnalysisWithRiskResponse(
             changed_source_files=mapping.changed_source_files,
             changed_test_files=mapping.changed_test_files,
             mapped_test_files=mapping.mapped_test_files,
@@ -174,6 +201,15 @@ async def analyze_diff(pr: PRSubmission):
             total_tests_to_run=len(mapping.all_test_files),
             all_tests_count=len(test_mapper.get_all_test_files()),
             mapping_details=mapping.mapping_details,
+            risk={
+                "score": risk.score,
+                "level": risk.level,
+                "breaking_change_likely": risk.breaking_change_likely,
+                "confidence": risk.confidence,
+                "signals": risk.signals,
+                "explanation": risk.explanation,
+                "model": risk.model,
+            },
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -244,19 +280,102 @@ async def hook_commit(request: HookCommitRequest):
     4. Returns pipeline results (shown in the terminal and dashboard)
     """
     try:
+        hook_test_dir = _detect_test_dir(request.repo_path, config.test_dir)
+        hook_test_mapper = TestMapper(
+            project_root=request.repo_path,
+            test_dir=hook_test_dir,
+            src_dir=config.src_dir,
+        )
+
         # Parse the diff
         file_diffs = diff_parser.parse_diff_text(request.diff_text) if request.diff_text else []
 
         # Map files to tests
-        mapping = test_mapper.map_changes_to_tests(file_diffs)
+        mapping = hook_test_mapper.map_changes_to_tests(file_diffs)
 
-        # Run all tests (MVP: static CI)
-        pipeline_metrics = ci_runner.run_all_tests(
+        # Risk scoring (persisted with the run + shown in dashboard history)
+        risk = score_risk(file_diffs)
+        risk_payload = {
+            "score": risk.score,
+            "level": risk.level,
+            "breaking_change_likely": risk.breaking_change_likely,
+            "confidence": risk.confidence,
+            "signals": risk.signals,
+            "explanation": risk.explanation,
+            "model": risk.model,
+        }
+
+        # Guardrail: ensure the candidate/selected test paths exist in the connected repo.
+        repo_root = Path(request.repo_path)
+        candidate_tests = [
+            t for t in mapping.all_test_files if (repo_root / t).is_file()
+        ]
+
+        # Fallback rule: run the full suite for high/uncertain risk or no candidates.
+        should_fallback_full = (
+            risk.level == "critical"
+            or mapping.confidence < 0.25
+            or len(candidate_tests) == 0
+        )
+
+        selected_tests = candidate_tests
+        llm_confidence = 1.0
+
+        if not should_fallback_full:
+            selection = select_tests_llm(
+                file_diffs,
+                candidate_tests,
+                risk_level=risk.level,
+                max_tests=15,
+            )
+            selected_tests = [
+                t for t in selection.selected_tests if (repo_root / t).is_file()
+            ]
+            llm_confidence = selection.confidence
+
+            if llm_confidence < 0.25 or len(selected_tests) == 0:
+                should_fallback_full = True
+
+        # Always run a full suite first to enable true side-by-side comparison.
+        full_reference = ci_runner.run_all_tests(
+            test_files=None,
             commit_hash=request.commit_hash[:8] if request.commit_hash else "hook",
             branch=request.branch or "unknown",
             commit_message=request.commit_message or "",
+            risk=risk_payload,
             repo_path=request.repo_path or None,
+            selection_mode="full",
+            record=False,
+            print_summary=False,
         )
+
+        # Subset (or full fallback) run with runtime delta computed against the just-measured full run.
+        full_suite_duration_reference = full_reference.total_duration
+        full_test_count_reference = full_reference.total_tests
+
+        if should_fallback_full:
+            pipeline_metrics = ci_runner.run_all_tests(
+                test_files=None,
+                commit_hash=request.commit_hash[:8] if request.commit_hash else "hook",
+                branch=request.branch or "unknown",
+                commit_message=request.commit_message or "",
+                risk=risk_payload,
+                repo_path=request.repo_path or None,
+                selection_mode="full",
+                full_suite_duration_reference=full_suite_duration_reference,
+                full_test_count_reference=full_test_count_reference,
+            )
+        else:
+            pipeline_metrics = ci_runner.run_selective_tests(
+                selected_tests,
+                commit_hash=request.commit_hash[:8] if request.commit_hash else "hook",
+                branch=request.branch or "unknown",
+                commit_message=request.commit_message or "",
+                repo_path=request.repo_path or None,
+                risk=risk_payload,
+                full_suite_duration_reference=full_suite_duration_reference,
+                full_test_count_reference=full_test_count_reference,
+            )
 
         # Generate report
         report = report_generator.generate_baseline_report(pipeline_metrics)
@@ -270,6 +389,7 @@ async def hook_commit(request: HookCommitRequest):
             "commit_message": request.commit_message,
             "branch": request.branch,
             "pipeline": pipeline_metrics.summary(),
+            "risk": risk_payload,
             "diff_analysis": {
                 "changed_source_files": mapping.changed_source_files,
                 "changed_test_files": mapping.changed_test_files,

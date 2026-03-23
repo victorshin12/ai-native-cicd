@@ -75,6 +75,10 @@ if [ $? -eq 0 ] && [ -n "$RESPONSE" ]; then
     PASSED=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('passed',0))" 2>/dev/null)
     DURATION=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('total_duration','?'))" 2>/dev/null)
     PASS_RATE=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('pipeline',{}).get('pass_rate','?'))" 2>/dev/null)
+    RISK_SCORE=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('risk',{}).get('score','?'))" 2>/dev/null)
+    RISK_LEVEL=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('risk',{}).get('level','?'))" 2>/dev/null)
+    RISK_MODEL=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('risk',{}).get('model','?'))" 2>/dev/null)
+    RISK_SIGNALS=$(echo "$RESPONSE" | python3 -c "import sys,json; d=json.load(sys.stdin); s=d.get('risk',{}).get('signals',[]) or []; print(' | '.join([str(x) for x in s]))" 2>/dev/null)
 
     if [ "$STATUS" = "True" ]; then
         echo "✅  CI PASSED"
@@ -84,6 +88,10 @@ if [ $? -eq 0 ] && [ -n "$RESPONSE" ]; then
     echo "   Tests: $PASSED/$TOTAL passed ($PASS_RATE)"
     echo "   Duration: $DURATION"
     echo "   Dashboard: http://localhost:5173"
+    echo "   Risk: $RISK_SCORE ($RISK_LEVEL) [$RISK_MODEL]"
+    if [ -n "$RISK_SIGNALS" ]; then
+        echo "   Risk Signals: $RISK_SIGNALS"
+    fi
 else
     echo "⚠  Could not reach CI server. Results may not have been recorded."
 fi
