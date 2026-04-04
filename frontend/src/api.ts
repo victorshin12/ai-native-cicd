@@ -28,6 +28,8 @@ export interface PipelineSummary {
   full_test_count?: number | null;
   full_suite_duration?: string | null;
   runtime_saved_pct?: number | null;
+  has_ai_failure_explanation?: boolean;
+  failure_likely_file?: string | null;
 }
 
 export interface HistoryResponse {
@@ -112,5 +114,29 @@ export interface ConnectedReposResponse {
 
 export async function fetchConnectedRepos(): Promise<ConnectedReposResponse> {
   const res = await axios.get<ConnectedReposResponse>(`${API_BASE}/repos`);
+  return res.data;
+}
+
+/* ── ai-failure-explanation ─────────────────────────────── */
+
+export interface FailureExplanationPayload {
+  explanation: string;
+  likely_file: string;
+  likely_component: string;
+  confidence: number;
+  model?: string | null;
+}
+
+export interface FailureExplanationApiResponse {
+  run_id: string;
+  failure_explanation: FailureExplanationPayload;
+}
+
+export async function fetchFailureExplanation(
+  runId: string,
+): Promise<FailureExplanationApiResponse> {
+  const res = await axios.get<FailureExplanationApiResponse>(
+    `${API_BASE}/runs/${runId}/failure-explanation`,
+  );
   return res.data;
 }

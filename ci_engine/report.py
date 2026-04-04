@@ -20,6 +20,7 @@ class ReportGenerator:
             "generated_at": datetime.now().isoformat(),
             "pipeline_summary": current.summary(),
             "risk": current.risk,
+            "failure_explanation": current.failure_explanation,
             "test_details": self._get_test_details(current),
             "performance_profile": self._get_performance_profile(current),
         }
@@ -52,6 +53,7 @@ class ReportGenerator:
             "generated_at": datetime.now().isoformat(),
             "current_run": current.summary(),
             "risk": current.risk,
+            "failure_explanation": current.failure_explanation,
             "test_details": self._get_test_details(current),
             "performance_profile": self._get_performance_profile(current),
             "history_summary": [m.summary() for m in history],

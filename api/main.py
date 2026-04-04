@@ -1,5 +1,9 @@
 """FastAPI application for the AI-Native CI/CD System."""
 
+from ci_engine.load_env import load_repo_dotenv
+
+load_repo_dotenv()
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -14,6 +18,8 @@ from .schemas import (
     HealthResponse,
     HookCommitRequest,
     ConnectedRepo,
+    FailureExplanationResponse,
+    FailureExplanationPayload,
 )
 import json
 from pathlib import Path
@@ -23,6 +29,7 @@ from ci_engine.runner import CIRunner
 from ci_engine.metrics import MetricsCollector
 from ci_engine.report import ReportGenerator
 from ci_engine.risk_scoring import score_risk
+from ci_engine.failure_explanation import resolve_failure_explanation_for_run
 from diff_analyzer.parser import DiffParser
 from diff_analyzer.mapper import TestMapper
 from diff_analyzer.llm_test_selector import select_tests_llm
@@ -263,6 +270,36 @@ async def get_metrics_history():
     """Get historical metrics for all pipeline runs."""
     history = metrics_collector.get_history()
     return {"runs": [m.summary() for m in history], "total_runs": len(history)}
+
+
+@app.get("/runs/{run_id}/failure-explanation", response_model=FailureExplanationResponse)
+async def get_failure_explanation(run_id: str):
+    """
+    Return ai-failure-explanation for a failed run.
+
+    Uses the stored JSON when it already came from an LLM. If OPENAI_API_KEY or
+    OPENAI_BASE_URL is set and the stored explanation is missing or heuristic-only,
+    calls the LLM, persists the result, and returns it.
+    """
+    metrics = metrics_collector.get_by_run_id(run_id)
+    if metrics is None:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    if metrics.success:
+        raise HTTPException(
+            status_code=404,
+            detail="No failure explanation: this run did not fail any tests.",
+        )
+    blob = resolve_failure_explanation_for_run(metrics, metrics_collector)
+    if not isinstance(blob, dict) or not blob:
+        raise HTTPException(
+            status_code=404,
+            detail="No failure explanation could be produced for this run.",
+        )
+    try:
+        payload = FailureExplanationPayload(**blob)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid failure_explanation payload on disk.")
+    return FailureExplanationResponse(run_id=run_id, failure_explanation=payload)
 
 
 # ── Hook endpoint (called by post-commit hooks in connected repos) ──────────

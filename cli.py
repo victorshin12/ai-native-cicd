@@ -73,6 +73,10 @@ Examples:
 
     args = parser.parse_args()
 
+    from ci_engine.load_env import load_repo_dotenv
+
+    load_repo_dotenv()
+
     if args.command is None:
         parser.print_help()
         sys.exit(1)

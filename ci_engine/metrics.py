@@ -40,6 +40,8 @@ class PipelineMetrics:
     commit_message: str = ""
     # Optional risk scoring info persisted with the run (for hook-triggered commits)
     risk: dict | None = None
+    # ai-failure-explanation (persisted when a recorded run has failures)
+    failure_explanation: dict | None = None
 
     # Dynamic test selection metrics
     # - selection_mode: "full" means the full suite was executed
@@ -93,6 +95,12 @@ class PipelineMetrics:
             out["risk_confidence"] = self.risk.get("confidence")
             out["risk_signals"] = self.risk.get("signals", [])
             out["risk_explanation"] = self.risk.get("explanation")
+        if isinstance(self.failure_explanation, dict):
+            out["has_ai_failure_explanation"] = True
+            out["failure_likely_file"] = self.failure_explanation.get("likely_file") or None
+        elif not self.success:
+            # Failed run but no blob yet (legacy runs): UI can still offer raw report.
+            out["has_ai_failure_explanation"] = False
         return out
 
 
@@ -187,6 +195,7 @@ class MetricsCollector:
             "full_test_count": metrics.full_test_count,
             "full_suite_duration": metrics.full_suite_duration,
             "runtime_saved_pct": metrics.runtime_saved_pct,
+            "failure_explanation": metrics.failure_explanation,
             "test_metrics": [
                 {
                     "test_name": tm.test_name,
@@ -238,6 +247,7 @@ class MetricsCollector:
                     full_test_count=data.get("full_test_count", 0),
                     full_suite_duration=data.get("full_suite_duration"),
                     runtime_saved_pct=data.get("runtime_saved_pct"),
+                    failure_explanation=data.get("failure_explanation"),
                 )
                 self._history.append(metrics)
             except (json.JSONDecodeError, KeyError):

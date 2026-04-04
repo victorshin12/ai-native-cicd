@@ -102,3 +102,20 @@ class HealthResponse(BaseModel):
     status: str = "healthy"
     version: str = "0.1.0"
     timestamp: str = Field(default_factory=lambda: datetime.now().isoformat())
+
+
+class FailureExplanationPayload(BaseModel):
+    """ai-failure-explanation output for a failed pipeline run."""
+
+    explanation: str
+    likely_file: str = ""
+    likely_component: str = ""
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    model: str | None = None
+
+
+class FailureExplanationResponse(BaseModel):
+    """GET /runs/{run_id}/failure-explanation"""
+
+    run_id: str
+    failure_explanation: FailureExplanationPayload

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import CIConfig
+from .failure_explanation import explain_test_failures
 from .metrics import MetricsCollector, PipelineMetrics, TestMetric
 
 
@@ -122,6 +123,11 @@ class CIRunner:
             full_suite_duration=full_suite_duration,
             runtime_saved_pct=runtime_saved_pct,
         )
+
+        if record and not pipeline_metrics.success:
+            pipeline_metrics.failure_explanation = explain_test_failures(
+                pipeline_metrics.test_metrics
+            ).as_dict()
 
         # Store metrics
         if record:

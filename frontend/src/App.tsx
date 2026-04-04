@@ -7,9 +7,12 @@ import {
   API_BASE,
   fetchMetricsHistory,
   fetchConnectedRepos,
+  fetchFailureExplanation,
   type ConnectedRepo,
   type DiffAnalysis,
+  type FailureExplanationPayload,
   type HistoryResponse,
+  type PipelineSummary,
 } from "./api";
 
 function App() {
@@ -23,6 +26,14 @@ function App() {
   const [diffError, setDiffError] = useState<string | null>(null);
 
   const [repos, setRepos] = useState<ConnectedRepo[]>([]);
+
+  const [failureModalRun, setFailureModalRun] = useState<PipelineSummary | null>(
+    null,
+  );
+  const [failureModalPayload, setFailureModalPayload] =
+    useState<FailureExplanationPayload | null>(null);
+  const [failureModalLoading, setFailureModalLoading] = useState(false);
+  const [failureModalError, setFailureModalError] = useState<string | null>(null);
 
   useEffect(() => {
     void loadHistory();
@@ -49,6 +60,30 @@ function App() {
     } finally {
       setHistoryLoading(false);
     }
+  }
+
+  async function openFailureExplanation(run: PipelineSummary) {
+    setFailureModalRun(run);
+    setFailureModalPayload(null);
+    setFailureModalError(null);
+    setFailureModalLoading(true);
+    try {
+      const data = await fetchFailureExplanation(run.run_id);
+      setFailureModalPayload(data.failure_explanation);
+    } catch {
+      setFailureModalError(
+        "Could not load AI failure explanation (run may predate this feature).",
+      );
+    } finally {
+      setFailureModalLoading(false);
+    }
+  }
+
+  function closeFailureModal() {
+    setFailureModalRun(null);
+    setFailureModalPayload(null);
+    setFailureModalError(null);
+    setFailureModalLoading(false);
   }
 
   async function handleAnalyzeDiff() {
@@ -90,6 +125,80 @@ function App() {
 
   return (
     <Layout>
+      {failureModalRun && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="failure-modal-title"
+          onClick={closeFailureModal}
+        >
+          <div
+            className="max-h-[85vh] w-full max-w-lg overflow-auto rounded-2xl border border-slate-800 bg-slate-900 shadow-xl shadow-slate-950/80"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="border-b border-slate-800 px-4 py-3 flex items-start justify-between gap-2">
+              <div>
+                <h2
+                  id="failure-modal-title"
+                  className="text-sm font-semibold text-slate-100"
+                >
+                  AI failure explanation
+                </h2>
+                <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                  Run {failureModalRun.run_id}
+                  {failureModalRun.commit_hash
+                    ? ` · ${failureModalRun.commit_hash}`
+                    : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeFailureModal}
+                className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-4 text-xs text-slate-300 space-y-3">
+              {failureModalLoading && (
+                <p className="text-slate-400">Loading explanation…</p>
+              )}
+              {failureModalError && (
+                <p className="text-rose-400">{failureModalError}</p>
+              )}
+              {failureModalPayload && !failureModalLoading && (
+                <>
+                  <p className="text-[13px] leading-relaxed text-slate-200">
+                    {failureModalPayload.explanation}
+                  </p>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1.5">
+                    <div className="text-[11px]">
+                      <span className="text-slate-500">Likely file </span>
+                      <span className="font-mono text-sky-300">
+                        {failureModalPayload.likely_file || "—"}
+                      </span>
+                    </div>
+                    <div className="text-[11px]">
+                      <span className="text-slate-500">Component / hint </span>
+                      <span className="text-slate-200">
+                        {failureModalPayload.likely_component || "—"}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Confidence{" "}
+                      {(failureModalPayload.confidence * 100).toFixed(0)}%
+                      {failureModalPayload.model
+                        ? ` · model: ${failureModalPayload.model}`
+                        : ""}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <StatsGrid>
         <StatCard
           label="Total Runs"
@@ -463,14 +572,26 @@ function App() {
                         {run.timestamp}
                       </td>
                       <td className="px-3 py-2 text-slate-300 whitespace-nowrap">
-                        <a
-                          href={`${API_BASE}/reports/run/${run.run_id}`}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-[11px] text-sky-300 hover:text-sky-200 underline decoration-dotted"
-                        >
-                          JSON
-                        </a>
+                        <div className="flex flex-col gap-1 items-start">
+                          <a
+                            href={`${API_BASE}/reports/run/${run.run_id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-sky-300 hover:text-sky-200 underline decoration-dotted"
+                          >
+                            JSON
+                          </a>
+                          {!run.success &&
+                            run.has_ai_failure_explanation === true && (
+                              <button
+                                type="button"
+                                onClick={() => void openFailureExplanation(run)}
+                                className="text-[11px] font-medium text-violet-300 hover:text-violet-200 underline decoration-dotted"
+                              >
+                                AI failure
+                              </button>
+                            )}
+                        </div>
                       </td>
                     </tr>
                   ))}

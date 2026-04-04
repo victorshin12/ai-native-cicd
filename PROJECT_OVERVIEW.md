@@ -26,6 +26,7 @@ This project is a **local, AI-informed CI system** that:
   - Recent pipeline runs (one row per commit)
   - Commit hash + message, status, tests, duration
   - Per-run JSON reports via `/reports/run/{run_id}`
+  - **AI failure explanation** for failed runs (LLM when configured, with heuristic fallback)
   - A **Diff → Test Mapping** prototype panel to visualize mapping logic.
 
 The system is fully local and self-contained; no external CI service is required.
@@ -92,6 +93,8 @@ This layer is the **integration glue** between arbitrary git repos and your CI s
 - `ci_engine/runner.py` (`CIRunner`)
 - `ci_engine/metrics.py` (`TestMetric`, `PipelineMetrics`, `MetricsCollector`)
 - `ci_engine/report.py` (`ReportGenerator`)
+- `ci_engine/failure_explanation.py` – AI failure summaries for failed runs (OpenAI-compatible LLM + heuristic fallback; see §2.3)
+- `ci_engine/load_env.py` – loads repo-root `.env` into the process (`python-dotenv`)
 
 **Key behavior:**
 
@@ -116,6 +119,7 @@ This layer is the **integration glue** between arbitrary git repos and your CI s
       - `total_duration`
       - `commit_hash`, `branch`, `commit_message`.
     - Hands metrics to `MetricsCollector.record_pipeline_run`.
+  - On **recorded failed** runs (`record` and not success), calls `explain_test_failures()` in `failure_explanation.py` and stores the result on `PipelineMetrics.failure_explanation` before `record_pipeline_run`.
 
 - `MetricsCollector`
   - Saves each run to `ci_reports/run_<run_id>.json` with:
@@ -136,7 +140,27 @@ The CI engine is your **test execution and metrics heart**.
 
 ---
 
-### 2.3 Diff Analyzer (`diff_analyzer/`)
+### 2.3 AI failure explanation (`ci_engine/failure_explanation.py`)
+
+When a pipeline run has failing or errored tests, the system can attach a structured **`failure_explanation`** blob to the saved run JSON (`ci_reports/run_<run_id>.json`):
+
+- **`explanation`** – short plain-English summary
+- **`likely_file`**, **`likely_component`**, **`confidence`**
+- **`model`** – OpenAI model id when the LLM path ran, or `"heuristic"` for the non-LLM fallback
+
+**LLM path (`explain_failures_llm`):** If `OPENAI_API_KEY` or `OPENAI_BASE_URL` is set in the environment, the module POSTs to an OpenAI-compatible **`/v1/chat/completions`** endpoint (via **httpx**), sends a capped bundle of pytest tracebacks, and asks for strict JSON (`response_format: json_object`). Optional env: **`OPENAI_MODEL`** (default `gpt-4o-mini`), **`OPENAI_BASE_URL`**.
+
+**Heuristic path (`explain_failures_heuristic`):** Used when LLM is not configured, the HTTP call fails, or the model returns invalid JSON.
+
+**At CI record time:** `CIRunner` calls **`explain_test_failures()`**, which prefers the LLM when enabled.
+
+**On dashboard fetch:** **`GET /runs/{run_id}/failure-explanation`** uses **`resolve_failure_explanation_for_run()`**. If the stored explanation is missing or was produced with **`model: "heuristic"`** (or legacy runs with no `model`), and the LLM is enabled, the API **calls the LLM again**, **overwrites** `failure_explanation` in the run file via `MetricsCollector.record_pipeline_run`, and returns the upgraded payload. If a non-heuristic `model` is already stored, the endpoint returns it without another LLM call.
+
+**Environment loading:** Variables are read with **`os.getenv`**. A repo-root **`.env`** file is **not** loaded by Python automatically; **`ci_engine/load_env.load_repo_dotenv()`** is invoked at startup from **`api/main.py`** (before the FastAPI app is constructed) and from **`cli.py`** (after argument parsing) so `python cli.py serve`, uvicorn workers, and `python cli.py run` all see `OPENAI_*` keys from `.env`. Dependency: **`python-dotenv`** in `requirements.txt`.
+
+---
+
+### 2.4 Diff Analyzer (`diff_analyzer/`)
 
 **Files:**
 
@@ -170,7 +194,7 @@ The diff analyzer is your **intelligence layer** for “which tests should we ru
 
 ---
 
-### 2.4 API Layer (`api/`)
+### 2.5 API Layer (`api/`)
 
 **Files:**
 
@@ -187,6 +211,9 @@ The diff analyzer is your **intelligence layer** for “which tests should we ru
 - `PipelineStatus` (for `/tests/run`)
 - `DiffAnalysisResponse` (for `/diff/analyze`)
 - `ConnectedRepo` (for `/repos`).
+- `FailureExplanationPayload` / `FailureExplanationResponse` (for `/runs/{run_id}/failure-explanation`).
+
+**Startup:** `load_repo_dotenv()` runs at import time so `.env` in the repo root is applied before routes handle requests.
 
 **Key endpoints:**
 
@@ -223,6 +250,11 @@ The diff analyzer is your **intelligence layer** for “which tests should we ru
 - `GET /repos`
   - Returns connections from `connections.json`:
     - Which repos are connected (by `connect_repo.py`).
+
+- `GET /runs/{run_id}/failure-explanation`
+  - For **failed** runs only.
+  - Returns stored `failure_explanation` or upgrades a heuristic/missing explanation via **`resolve_failure_explanation_for_run`** (LLM + persist when configured).
+  - Used by the dashboard **AI failure explanation** modal.
 
 - Additional report endpoints:
   - `GET /reports/latest`, `/reports/baseline`, `/reports/comparison` (for CLI or manual analysis).
@@ -306,6 +338,7 @@ Using `GET /metrics/history`:
   - **Timestamp**
   - **Report**:
     - `JSON` link to `GET /reports/run/{run_id}`, using `API_BASE`.
+  - When `has_ai_failure_explanation` is true (from history summary), an **AI failure explanation** control loads `GET /runs/{run_id}/failure-explanation` and shows explanation, likely file/component, confidence, and `model`.
 
 Runs are sorted **newest → oldest** by `timestamp`.
 
@@ -334,8 +367,8 @@ Contains four Mermaid diagrams that now reflect the current design:
 
 4. **Future Roadmap (Weeks 1–10)**
    - Weeks 1–3: what you have now (static CI, mapping, metrics, reports, dashboard, hooks).
-   - Weeks 4–6: planned LLM integration, risk scoring, dynamic test selection.
-   - Weeks 7–10: failure log parsing, AI explanation, full evaluation.
+   - Weeks 4–6: LLM integration, risk scoring, dynamic test selection (implemented for hook-triggered runs).
+   - Weeks 7–10: further failure intelligence and evaluation; **AI failure explanation** for failed runs is implemented (`failure_explanation.py` + `/runs/{run_id}/failure-explanation`).
 
 Open this file in a browser to use in your slides or writeup.
 
