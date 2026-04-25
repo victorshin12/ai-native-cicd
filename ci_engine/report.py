@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .metrics import MetricsCollector, PipelineMetrics
+from .final_metrics import aggregate_final_metrics
 
 
 class ReportGenerator:
@@ -21,6 +22,7 @@ class ReportGenerator:
             "pipeline_summary": current.summary(),
             "risk": current.risk,
             "failure_explanation": current.failure_explanation,
+            "rca_result": current.rca_result,
             "test_details": self._get_test_details(current),
             "performance_profile": self._get_performance_profile(current),
         }
@@ -54,6 +56,7 @@ class ReportGenerator:
             "current_run": current.summary(),
             "risk": current.risk,
             "failure_explanation": current.failure_explanation,
+            "rca_result": current.rca_result,
             "test_details": self._get_test_details(current),
             "performance_profile": self._get_performance_profile(current),
             "history_summary": [m.summary() for m in history],
@@ -64,6 +67,21 @@ class ReportGenerator:
             report["comparison_with_baseline"] = self.metrics.compare_with_baseline(current)
 
         return report
+
+    def generate_final_report(self, runs: list[PipelineMetrics]) -> dict:
+        """Generate final project report from a selected run set."""
+        # Metrics aggregates intentionally ignore empty runs (0 tests collected) because they skew averages.
+        valid_runs = [r for r in runs if r.total_tests > 0]
+        aggregates = aggregate_final_metrics(runs).as_dict()
+        return {
+            "report_type": "final",
+            "generated_at": datetime.now().isoformat(),
+            "total_runs": len(valid_runs),
+            "excluded_runs": max(0, len(runs) - len(valid_runs)),
+            "raw_total_runs": len(runs),
+            "metrics": aggregates,
+            "runs": [r.summary() for r in valid_runs],
+        }
 
     def save_report(self, report: dict, output_dir: str = "ci_reports") -> str:
         """Save a report to a JSON file."""

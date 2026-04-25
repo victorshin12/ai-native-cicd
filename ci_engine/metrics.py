@@ -42,6 +42,11 @@ class PipelineMetrics:
     risk: dict | None = None
     # ai-failure-explanation (persisted when a recorded run has failures)
     failure_explanation: dict | None = None
+    # Structured RCA result (LLM-only, fail-closed on repeated errors)
+    rca_result: dict | None = None
+    # Raw execution logs captured from pytest process output.
+    raw_stdout: str = ""
+    raw_stderr: str = ""
 
     # Dynamic test selection metrics
     # - selection_mode: "full" means the full suite was executed
@@ -101,6 +106,13 @@ class PipelineMetrics:
         elif not self.success:
             # Failed run but no blob yet (legacy runs): UI can still offer raw report.
             out["has_ai_failure_explanation"] = False
+        if isinstance(self.rca_result, dict):
+            out["has_rca"] = bool(self.rca_result.get("status") == "success")
+            out["rca_status"] = self.rca_result.get("status")
+            out["rca_confidence"] = self.rca_result.get("confidence")
+            out["rca_model"] = self.rca_result.get("model")
+            out["rca_primary_file"] = self.rca_result.get("primary_file")
+            out["rca_primary_line"] = self.rca_result.get("primary_line")
         return out
 
 
@@ -196,6 +208,9 @@ class MetricsCollector:
             "full_suite_duration": metrics.full_suite_duration,
             "runtime_saved_pct": metrics.runtime_saved_pct,
             "failure_explanation": metrics.failure_explanation,
+            "rca_result": metrics.rca_result,
+            "raw_stdout": metrics.raw_stdout,
+            "raw_stderr": metrics.raw_stderr,
             "test_metrics": [
                 {
                     "test_name": tm.test_name,
@@ -248,7 +263,11 @@ class MetricsCollector:
                     full_suite_duration=data.get("full_suite_duration"),
                     runtime_saved_pct=data.get("runtime_saved_pct"),
                     failure_explanation=data.get("failure_explanation"),
+                    rca_result=data.get("rca_result"),
+                    raw_stdout=data.get("raw_stdout", ""),
+                    raw_stderr=data.get("raw_stderr", ""),
                 )
                 self._history.append(metrics)
             except (json.JSONDecodeError, KeyError):
                 continue
+        self._history.sort(key=lambda m: m.timestamp)

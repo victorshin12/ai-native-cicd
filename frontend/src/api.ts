@@ -30,6 +30,12 @@ export interface PipelineSummary {
   runtime_saved_pct?: number | null;
   has_ai_failure_explanation?: boolean;
   failure_likely_file?: string | null;
+  has_rca?: boolean;
+  rca_status?: "success" | "error" | null;
+  rca_confidence?: number | null;
+  rca_model?: string | null;
+  rca_primary_file?: string | null;
+  rca_primary_line?: number | null;
 }
 
 export interface HistoryResponse {
@@ -138,5 +144,41 @@ export async function fetchFailureExplanation(
   const res = await axios.get<FailureExplanationApiResponse>(
     `${API_BASE}/runs/${runId}/failure-explanation`,
   );
+  return res.data;
+}
+
+export interface RcaLocationPayload {
+  file_path: string;
+  line_start: number;
+  line_end: number;
+  reason: string;
+}
+
+export interface RcaPayload {
+  status: "success" | "error";
+  summary: string;
+  likely_root_causes: RcaLocationPayload[];
+  suggested_fix: string;
+  confidence: number;
+  model?: string | null;
+  primary_file: string;
+  primary_line?: number | null;
+  attempts: number;
+  error?: string | null;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  } | null;
+  estimated_cost_usd?: number | null;
+}
+
+export interface RcaApiResponse {
+  run_id: string;
+  rca: RcaPayload;
+}
+
+export async function fetchRca(runId: string): Promise<RcaApiResponse> {
+  const res = await axios.get<RcaApiResponse>(`${API_BASE}/runs/${runId}/rca`);
   return res.data;
 }

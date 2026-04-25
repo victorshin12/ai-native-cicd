@@ -119,3 +119,30 @@ class FailureExplanationResponse(BaseModel):
 
     run_id: str
     failure_explanation: FailureExplanationPayload
+
+
+class RcaLocationPayload(BaseModel):
+    file_path: str
+    line_start: int
+    line_end: int
+    reason: str = ""
+
+
+class RcaPayload(BaseModel):
+    status: str
+    summary: str = ""
+    likely_root_causes: list[RcaLocationPayload] = Field(default_factory=list)
+    suggested_fix: str = ""
+    confidence: float = Field(0.0, ge=0.0, le=1.0)
+    model: str | None = None
+    primary_file: str = ""
+    primary_line: int | None = None
+    attempts: int = 0
+    error: str | None = None
+    usage: dict[str, int] | None = None
+    estimated_cost_usd: float | None = None
+
+
+class RcaResponse(BaseModel):
+    run_id: str
+    rca: RcaPayload

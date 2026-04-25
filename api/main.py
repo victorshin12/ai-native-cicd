@@ -20,6 +20,8 @@ from .schemas import (
     ConnectedRepo,
     FailureExplanationResponse,
     FailureExplanationPayload,
+    RcaResponse,
+    RcaPayload,
 )
 import json
 from pathlib import Path
@@ -30,6 +32,8 @@ from ci_engine.metrics import MetricsCollector
 from ci_engine.report import ReportGenerator
 from ci_engine.risk_scoring import score_risk
 from ci_engine.failure_explanation import resolve_failure_explanation_for_run
+from ci_engine.rca import build_rca_evidence_bundle
+from ci_engine.rca_engine import generate_rca_llm
 from diff_analyzer.parser import DiffParser
 from diff_analyzer.mapper import TestMapper
 from diff_analyzer.llm_test_selector import select_tests_llm
@@ -77,6 +81,31 @@ def _detect_test_dir(repo_path: str, fallback: str) -> str:
     if (repo / "example_project" / "tests").is_dir():
         return "example_project/tests"
     return fallback
+
+
+def _selection_bounds_for_risk(risk_score: int, candidate_count: int) -> tuple[bool, int, int]:
+    """
+    Return (force_full, min_tests, max_tests) from risk score.
+
+    This inverts the previous unsafe behavior by explicitly widening coverage
+    as risk increases.
+    """
+    if candidate_count <= 0:
+        return True, 0, 0
+    # Enterprise-safe default: high risk should not run a tiny subset.
+    if risk_score >= 75:
+        return True, candidate_count, candidate_count
+    if risk_score >= 60:
+        min_tests = max(1, int(candidate_count * 0.7))
+        max_tests = candidate_count
+        return False, min_tests, max_tests
+    if risk_score >= 35:
+        min_tests = max(1, int(candidate_count * 0.5))
+        max_tests = max(min_tests, int(candidate_count * 0.8))
+        return False, min_tests, max_tests
+    min_tests = 1
+    max_tests = max(1, min(candidate_count, int(candidate_count * 0.4)))
+    return False, min_tests, max_tests
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -272,6 +301,14 @@ async def get_metrics_history():
     return {"runs": [m.summary() for m in history], "total_runs": len(history)}
 
 
+@app.get("/reports/final")
+async def get_final_report(last_runs: int = 0):
+    """Aggregate final metrics for project wrap-up."""
+    history = metrics_collector.get_history()
+    runs = history[-last_runs:] if last_runs and last_runs > 0 else history
+    return report_generator.generate_final_report(runs)
+
+
 @app.get("/runs/{run_id}/failure-explanation", response_model=FailureExplanationResponse)
 async def get_failure_explanation(run_id: str):
     """
@@ -300,6 +337,30 @@ async def get_failure_explanation(run_id: str):
     except Exception:
         raise HTTPException(status_code=500, detail="Invalid failure_explanation payload on disk.")
     return FailureExplanationResponse(run_id=run_id, failure_explanation=payload)
+
+
+@app.get("/runs/{run_id}/rca", response_model=RcaResponse)
+async def get_rca(run_id: str):
+    """Return structured root-cause analysis for a failed run."""
+    metrics = metrics_collector.get_by_run_id(run_id)
+    if metrics is None:
+        raise HTTPException(status_code=404, detail=f"Run not found: {run_id}")
+    if metrics.success:
+        raise HTTPException(
+            status_code=404,
+            detail="No RCA available: this run did not fail any tests.",
+        )
+    blob = metrics.rca_result
+    if not isinstance(blob, dict) or not blob:
+        raise HTTPException(
+            status_code=404,
+            detail="No RCA generated for this run.",
+        )
+    try:
+        payload = RcaPayload(**blob)
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid RCA payload on disk.")
+    return RcaResponse(run_id=run_id, rca=payload)
 
 
 # ── Hook endpoint (called by post-commit hooks in connected repos) ──────────
@@ -348,9 +409,19 @@ async def hook_commit(request: HookCommitRequest):
             t for t in mapping.all_test_files if (repo_root / t).is_file()
         ]
 
+        force_full_from_risk, min_tests, max_tests = _selection_bounds_for_risk(
+            risk.score, len(candidate_tests)
+        )
+        risk_payload["selection_policy"] = {
+            "force_full_from_risk": force_full_from_risk,
+            "min_tests": min_tests,
+            "max_tests": max_tests,
+            "candidate_tests": len(candidate_tests),
+        }
         # Fallback rule: run the full suite for high/uncertain risk or no candidates.
         should_fallback_full = (
-            risk.level == "critical"
+            force_full_from_risk
+            or risk.level == "critical"
             or mapping.confidence < 0.25
             or len(candidate_tests) == 0
         )
@@ -363,14 +434,16 @@ async def hook_commit(request: HookCommitRequest):
                 file_diffs,
                 candidate_tests,
                 risk_level=risk.level,
-                max_tests=15,
+                risk_score=risk.score,
+                max_tests=max_tests,
+                min_tests=min_tests,
             )
             selected_tests = [
                 t for t in selection.selected_tests if (repo_root / t).is_file()
             ]
             llm_confidence = selection.confidence
 
-            if llm_confidence < 0.25 or len(selected_tests) == 0:
+            if llm_confidence < 0.25 or len(selected_tests) < min_tests:
                 should_fallback_full = True
 
         # Always run a full suite first to enable true side-by-side comparison.
@@ -413,6 +486,29 @@ async def hook_commit(request: HookCommitRequest):
                 full_suite_duration_reference=full_suite_duration_reference,
                 full_test_count_reference=full_test_count_reference,
             )
+
+        defect_escape = (
+            pipeline_metrics.selection_mode == "subset"
+            and pipeline_metrics.success
+            and (full_reference.failed > 0 or full_reference.errors > 0)
+        )
+        if isinstance(pipeline_metrics.risk, dict):
+            pipeline_metrics.risk["defect_escape"] = defect_escape
+            pipeline_metrics.risk["full_reference_failed"] = (
+                full_reference.failed + full_reference.errors
+            )
+            pipeline_metrics.risk["full_reference_total_tests"] = full_reference.total_tests
+            metrics_collector.record_pipeline_run(pipeline_metrics)
+
+        if not pipeline_metrics.success:
+            evidence = build_rca_evidence_bundle(
+                pipeline_metrics,
+                file_diffs=file_diffs,
+                prior_explanation=pipeline_metrics.failure_explanation,
+            )
+            rca_result = generate_rca_llm(evidence)
+            pipeline_metrics.rca_result = rca_result.as_dict()
+            metrics_collector.record_pipeline_run(pipeline_metrics)
 
         # Generate report
         report = report_generator.generate_baseline_report(pipeline_metrics)

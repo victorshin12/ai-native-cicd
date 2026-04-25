@@ -7,12 +7,12 @@ import {
   API_BASE,
   fetchMetricsHistory,
   fetchConnectedRepos,
-  fetchFailureExplanation,
+  fetchRca,
   type ConnectedRepo,
   type DiffAnalysis,
-  type FailureExplanationPayload,
   type HistoryResponse,
   type PipelineSummary,
+  type RcaPayload,
 } from "./api";
 
 function App() {
@@ -27,13 +27,12 @@ function App() {
 
   const [repos, setRepos] = useState<ConnectedRepo[]>([]);
 
-  const [failureModalRun, setFailureModalRun] = useState<PipelineSummary | null>(
+  const [rcaModalRun, setRcaModalRun] = useState<PipelineSummary | null>(
     null,
   );
-  const [failureModalPayload, setFailureModalPayload] =
-    useState<FailureExplanationPayload | null>(null);
-  const [failureModalLoading, setFailureModalLoading] = useState(false);
-  const [failureModalError, setFailureModalError] = useState<string | null>(null);
+  const [rcaModalPayload, setRcaModalPayload] = useState<RcaPayload | null>(null);
+  const [rcaModalLoading, setRcaModalLoading] = useState(false);
+  const [rcaModalError, setRcaModalError] = useState<string | null>(null);
 
   useEffect(() => {
     void loadHistory();
@@ -62,28 +61,28 @@ function App() {
     }
   }
 
-  async function openFailureExplanation(run: PipelineSummary) {
-    setFailureModalRun(run);
-    setFailureModalPayload(null);
-    setFailureModalError(null);
-    setFailureModalLoading(true);
+  async function openRca(run: PipelineSummary) {
+    setRcaModalRun(run);
+    setRcaModalPayload(null);
+    setRcaModalError(null);
+    setRcaModalLoading(true);
     try {
-      const data = await fetchFailureExplanation(run.run_id);
-      setFailureModalPayload(data.failure_explanation);
+      const data = await fetchRca(run.run_id);
+      setRcaModalPayload(data.rca);
     } catch {
-      setFailureModalError(
-        "Could not load AI failure explanation (run may predate this feature).",
+      setRcaModalError(
+        "Could not load RCA payload (run may predate this feature).",
       );
     } finally {
-      setFailureModalLoading(false);
+      setRcaModalLoading(false);
     }
   }
 
-  function closeFailureModal() {
-    setFailureModalRun(null);
-    setFailureModalPayload(null);
-    setFailureModalError(null);
-    setFailureModalLoading(false);
+  function closeRcaModal() {
+    setRcaModalRun(null);
+    setRcaModalPayload(null);
+    setRcaModalError(null);
+    setRcaModalLoading(false);
   }
 
   async function handleAnalyzeDiff() {
@@ -125,13 +124,13 @@ function App() {
 
   return (
     <Layout>
-      {failureModalRun && (
+      {rcaModalRun && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="failure-modal-title"
-          onClick={closeFailureModal}
+          onClick={closeRcaModal}
         >
           <div
             className="max-h-[85vh] w-full max-w-lg overflow-auto rounded-2xl border border-slate-800 bg-slate-900 shadow-xl shadow-slate-950/80"
@@ -143,55 +142,92 @@ function App() {
                   id="failure-modal-title"
                   className="text-sm font-semibold text-slate-100"
                 >
-                  AI failure explanation
+                  Root cause analysis
                 </h2>
                 <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                  Run {failureModalRun.run_id}
-                  {failureModalRun.commit_hash
-                    ? ` · ${failureModalRun.commit_hash}`
+                  Run {rcaModalRun.run_id}
+                  {rcaModalRun.commit_hash
+                    ? ` · ${rcaModalRun.commit_hash}`
                     : ""}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={closeFailureModal}
+                onClick={closeRcaModal}
                 className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200"
               >
                 Close
               </button>
             </div>
             <div className="p-4 text-xs text-slate-300 space-y-3">
-              {failureModalLoading && (
-                <p className="text-slate-400">Loading explanation…</p>
+              {rcaModalLoading && (
+                <p className="text-slate-400">Loading RCA…</p>
               )}
-              {failureModalError && (
-                <p className="text-rose-400">{failureModalError}</p>
+              {rcaModalError && (
+                <p className="text-rose-400">{rcaModalError}</p>
               )}
-              {failureModalPayload && !failureModalLoading && (
+              {rcaModalPayload && !rcaModalLoading && (
                 <>
                   <p className="text-[13px] leading-relaxed text-slate-200">
-                    {failureModalPayload.explanation}
+                    {rcaModalPayload.status === "error"
+                      ? rcaModalPayload.error || "RCA failed after retries."
+                      : rcaModalPayload.summary}
                   </p>
                   <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3 space-y-1.5">
                     <div className="text-[11px]">
-                      <span className="text-slate-500">Likely file </span>
+                      <span className="text-slate-500">Primary file </span>
                       <span className="font-mono text-sky-300">
-                        {failureModalPayload.likely_file || "—"}
+                        {rcaModalPayload.primary_file || "—"}
                       </span>
                     </div>
                     <div className="text-[11px]">
-                      <span className="text-slate-500">Component / hint </span>
-                      <span className="text-slate-200">
-                        {failureModalPayload.likely_component || "—"}
+                      <span className="text-slate-500">Primary line </span>
+                      <span className="font-mono text-slate-200">
+                        {rcaModalPayload.primary_line ?? "—"}
                       </span>
                     </div>
+                    {rcaModalPayload.status === "success" && (
+                      <>
+                        <div className="text-[11px] text-slate-500">
+                          Suggested fix
+                          <div className="mt-1 text-slate-200">
+                            {rcaModalPayload.suggested_fix || "—"}
+                          </div>
+                        </div>
+                        {rcaModalPayload.likely_root_causes.length > 0 && (
+                          <div className="text-[11px] text-slate-500">
+                            Identified lines
+                            <div className="mt-1 space-y-1">
+                              {rcaModalPayload.likely_root_causes.map((item) => (
+                                <div key={`${item.file_path}:${item.line_start}:${item.line_end}`} className="rounded border border-slate-800 px-2 py-1">
+                                  <div className="font-mono text-sky-300">
+                                    {item.file_path}:{item.line_start}
+                                    {item.line_end !== item.line_start ? `-${item.line_end}` : ""}
+                                  </div>
+                                  {item.reason && <div className="text-slate-300">{item.reason}</div>}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )}
                     <div className="text-[11px] text-slate-500">
                       Confidence{" "}
-                      {(failureModalPayload.confidence * 100).toFixed(0)}%
-                      {failureModalPayload.model
-                        ? ` · model: ${failureModalPayload.model}`
+                      {(rcaModalPayload.confidence * 100).toFixed(0)}%
+                      {rcaModalPayload.model
+                        ? ` · model: ${rcaModalPayload.model}`
                         : ""}
+                      {rcaModalPayload.status === "error" ? " · retry-exhausted" : ""}
                     </div>
+                    {rcaModalPayload.usage && (
+                      <div className="text-[11px] text-slate-500">
+                        Tokens {rcaModalPayload.usage.total_tokens}
+                        {typeof rcaModalPayload.estimated_cost_usd === "number"
+                          ? ` · est $${rcaModalPayload.estimated_cost_usd.toFixed(6)}`
+                          : ""}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -582,13 +618,13 @@ function App() {
                             JSON
                           </a>
                           {!run.success &&
-                            run.has_ai_failure_explanation === true && (
+                            (run.has_rca === true || run.rca_status === "error") && (
                               <button
                                 type="button"
-                                onClick={() => void openFailureExplanation(run)}
+                                onClick={() => void openRca(run)}
                                 className="text-[11px] font-medium text-violet-300 hover:text-violet-200 underline decoration-dotted"
                               >
-                                AI failure
+                                RCA
                               </button>
                             )}
                         </div>

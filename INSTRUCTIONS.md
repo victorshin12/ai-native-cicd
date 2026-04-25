@@ -1,8 +1,4 @@
-## AI-Native CI/CD – Instructions for AI Agents
-
-This document is written for LLM-based coding agents (e.g. Claude, GPT, Gemini) to understand **how to build, run, and test** this project and how the pieces fit together.
-
-The goal is to enable a **seamless AI workflow**: you should be able to read this file, then autonomously run the right commands and edit the right files without guesswork.
+## AI-Native CI/CD – Instructions to Test (Also Compatible for AI Agents)
 
 ---
 
@@ -36,10 +32,11 @@ Top-level directories and files:
     - `/metrics/history` (run history for dashboard)
     - `/reports/run/{run_id}` (per-run report)
     - `/runs/{run_id}/failure-explanation` (AI failure explanation for failed runs)
+    - `/runs/{run_id}/rca` (Root Cause Analysis payload for a run)
     - `/repos` (connected repos)
     - `/health`, `/reports/*` (misc health/reports)
   - Calls `load_repo_dotenv()` at import so repo-root `.env` is loaded (see §3.3).
-  - `schemas.py` – Pydantic models (`HookCommitRequest`, `DiffAnalysisResponse`, `FailureExplanationPayload`, etc.).
+  - `schemas.py` – Pydantic models (`HookCommitRequest`, `DiffAnalysisResponse`, `FailureExplanationPayload`, `RcaPayload`, etc.).
 
 - `ci_engine/` – core CI system
   - `config.py` – `CIConfig` (paths, report_dir, etc.). Defaults to `"."` (no `example_project`).
@@ -53,6 +50,8 @@ Top-level directories and files:
   - `report.py` – `ReportGenerator`:
     - Baseline, comparison, and full reports given `PipelineMetrics`.
   - `failure_explanation.py` – `explain_test_failures`, `explain_failures_llm`, `explain_failures_heuristic`, `resolve_failure_explanation_for_run` (LLM via OpenAI-compatible HTTP + heuristic fallback).
+  - `rca.py` – builds structured RCA evidence from failed tests + diff context (`build_rca_evidence_bundle`).
+  - `rca_engine.py` – LLM RCA generation with schema validation, normalization, retries/backoff (`generate_rca_llm`).
   - `load_env.py` – `load_repo_dotenv()` loads `.env` from the repository root (`python-dotenv`).
 
 - `diff_analyzer/`
@@ -143,6 +142,8 @@ Python does not read `.env` automatically. The project loads it via **`ci_engine
 
 If neither `OPENAI_API_KEY` nor `OPENAI_BASE_URL` is set after load, failure explanation uses the **heuristic** path only (`model: "heuristic"` in the stored JSON).
 
+The same `OPENAI_*` variables are also used by **Root Cause Analysis (RCA)** for failed hook-triggered runs (see §7.5). If LLM settings are unavailable, RCA returns a structured error payload instead of crashing the pipeline.
+
 Dependency: **`python-dotenv`** (in `requirements.txt`).
 
 ---
@@ -193,6 +194,7 @@ The dashboard will:
 - Call `GET /metrics/history` to show overall stats and recent runs.
 - Call `GET /repos` to list connected repos.
 - For failed runs with `has_ai_failure_explanation`, call `GET /runs/{run_id}/failure-explanation` when the user opens **AI failure explanation** (see §7.4).
+- For failed runs with RCA data, call `GET /runs/{run_id}/rca` when the user opens **Root Cause Analysis** details (see §7.5).
 
 ---
 
@@ -251,6 +253,7 @@ AI-Native CI/CD – analyzing commit <short_hash>
 
 - The API server logs a `POST /hook/commit` and a new pipeline run (with a generated run_id).
 - A new `ci_reports/run_<run_id>.json` is created.
+- If the run fails, the API also attempts **LLM Root Cause Analysis** and persists `rca_result` in that run JSON.
 
 #### Dynamic Test Selection (hook-triggered runs)
 For commits triggered via the connected repo git hook (`/hook/commit`), the system performs **Dynamic Test Selection**:
@@ -397,6 +400,58 @@ curl -s "http://localhost:8000/runs/<run_id>/failure-explanation" | python -m js
 
 Use a `run_id` from a **failed** run (`success: false` in history).
 
+### 7.5 Root Cause Analysis (RCA) (`ci_engine/rca.py`, `ci_engine/rca_engine.py`)
+
+RCA is a separate feature from failure explanation: it tries to identify likely root-cause file/line locations and suggest a fix using diff-aware evidence.
+
+**When it runs**
+
+- RCA is generated in `POST /hook/commit` for **failed hook-triggered runs**. The API builds evidence with `build_rca_evidence_bundle(...)`, calls `generate_rca_llm(...)`, and stores the result in `PipelineMetrics.rca_result`.
+- `python cli.py run` (manual CLI path) does not currently generate RCA directly.
+
+**Evidence input to RCA**
+
+The evidence bundle includes:
+
+- run metadata (`run_id`, commit hash, branch, commit message)
+- failed test tuples and trace snippets
+- changed files, changed line ranges, and candidate symbols from the parsed diff
+- prior failure explanation (if available)
+- trimmed `stdout`/`stderr` from test execution
+
+This keeps RCA grounded in both code changes and failure output.
+
+**Output shape**
+
+RCA result is structured JSON with fields such as:
+
+- `status` (`ok` or `error`)
+- `summary`
+- `likely_root_causes` (file + line ranges + reason)
+- `suggested_fix`
+- `confidence`
+- `primary_file`, `primary_line`
+- metadata (`model`, `attempts`, `usage`, `estimated_cost_usd`, `latency_s`, optional `error`)
+
+Fetch RCA for a run:
+
+```bash
+curl -s "http://localhost:8000/runs/<run_id>/rca" | python -m json.tool
+```
+
+**LLM config and resilience**
+
+- Uses the same `.env` variables: `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL`.
+- Default timeout per RCA LLM attempt: **45s**.
+- Retry policy: up to **3 attempts** with exponential backoff + jitter.
+- On repeated failure, RCA returns a structured `status: "error"` payload so API responses and history remain stable.
+
+**Where RCA appears**
+
+- Stored in each run JSON (`ci_reports/run_<run_id>.json`) as `rca_result`.
+- Included in report generation payloads.
+- Exposed in run history summaries via RCA status fields (e.g., `has_rca`, `rca_status`, `rca_primary_file`).
+
 ---
 
 ## 8. Cleanup & Non-Essential Files
@@ -433,11 +488,11 @@ If you’re an AI coding agent, your **default workflow** should be:
 6. **Inspect**:
    - `GET /metrics/history` and `GET /reports/run/{run_id}`.
    - For failed runs: `GET /runs/{run_id}/failure-explanation` (see §7.4).
+   - For failed hook-triggered runs: `GET /runs/{run_id}/rca` (see §7.5).
 7. **Modify/extend**:
-   - CI behavior in `ci_engine/` (including `failure_explanation.py` for AI failure copy).
+   - CI behavior in `ci_engine/` (including `failure_explanation.py`, `rca.py`, and `rca_engine.py` for AI diagnostics).
    - Diff mapping in `diff_analyzer/`.
    - API behavior in `api/`.
    - UI in `frontend/`.
 
 Always prefer editing existing components over replacing them, to maintain the intended architecture. If in doubt about intent, consult `PROJECT_OVERVIEW.md` and `diagrams/architecture.html` before making large-scale changes.
-

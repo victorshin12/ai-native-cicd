@@ -122,6 +122,8 @@ class CIRunner:
             full_test_count=full_test_count,
             full_suite_duration=full_suite_duration,
             runtime_saved_pct=runtime_saved_pct,
+            raw_stdout=str(result.get("stdout", "")),
+            raw_stderr=str(result.get("stderr", "")),
         )
 
         if record and not pipeline_metrics.success:
@@ -209,7 +211,11 @@ class CIRunner:
             )
 
             if report_path.exists():
-                return json.loads(report_path.read_text())
+                parsed = json.loads(report_path.read_text())
+                parsed["stdout"] = process.stdout
+                parsed["stderr"] = process.stderr
+                parsed["exitcode"] = process.returncode
+                return parsed
             else:
                 # Fallback: parse from stdout
                 return {

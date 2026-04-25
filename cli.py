@@ -60,11 +60,17 @@ Examples:
     report_parser = subparsers.add_parser("report", help="Generate or view reports")
     report_parser.add_argument(
         "--type",
-        choices=["baseline", "comparison", "full"],
+        choices=["baseline", "comparison", "full", "final"],
         default="full",
         help="Report type",
     )
     report_parser.add_argument("--save", action="store_true", help="Save report to file")
+    report_parser.add_argument(
+        "--last-runs",
+        type=int,
+        default=0,
+        help="For --type final: use only the N most recent runs",
+    )
 
     # ── Serve command ──
     serve_parser = subparsers.add_parser("serve", help="Start the API server")
@@ -183,6 +189,10 @@ def _handle_report(args, metrics_collector, report_generator):
         report = report_generator.generate_baseline_report(latest)
     elif args.type == "comparison":
         report = report_generator.generate_comparison_report(latest)
+    elif args.type == "final":
+        history = metrics_collector.get_history()
+        runs = history[-args.last_runs:] if args.last_runs and args.last_runs > 0 else history
+        report = report_generator.generate_final_report(runs)
     else:
         report = report_generator.generate_full_report(latest)
 

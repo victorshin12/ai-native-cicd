@@ -24,6 +24,8 @@ import httpx  # type: ignore[import-not-found]
 
 from diff_analyzer.parser import FileDiff
 
+_SELECTION_CACHE: dict[str, "TestSelection"] = {}
+
 
 @dataclass(frozen=True)
 class TestSelection:
@@ -51,7 +53,8 @@ def _openai_base_url() -> str:
 
 
 def _openai_model() -> str:
-    return os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    # Allow dedicated model override for selection latency tuning.
+    return os.getenv("OPENAI_TEST_SELECTOR_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
 
 
 def _build_prompt(
@@ -118,7 +121,9 @@ def select_tests_llm(
     candidate_tests: list[str],
     *,
     risk_level: str | None = None,
+    risk_score: int | None = None,
     max_tests: int = 15,
+    min_tests: int = 1,
     timeout_s: float = 20.0,
 ) -> TestSelection:
     """
@@ -146,6 +151,32 @@ def select_tests_llm(
 
     base_url = _openai_base_url().rstrip("/")
     model = _openai_model()
+    min_tests = max(0, min(min_tests, len(candidate_tests)))
+
+    changed_key = [
+        {
+            "path": d.file_path,
+            "type": d.change_type.value,
+            "a": d.additions,
+            "d": d.deletions,
+        }
+        for d in file_diffs
+    ]
+    cache_key = json.dumps(
+        {
+            "changed": changed_key,
+            "candidates": sorted(candidate_tests),
+            "risk_level": risk_level,
+            "risk_score": risk_score,
+            "max_tests": max_tests,
+            "min_tests": min_tests,
+            "model": model,
+        },
+        sort_keys=True,
+    )
+    cached = _SELECTION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     prompt = _build_prompt(
         file_diffs=file_diffs,
@@ -153,6 +184,19 @@ def select_tests_llm(
         risk_level=risk_level,
         max_tests=max_tests,
     )
+    if risk_score is not None:
+        prompt += "\n\nRisk score:\n" + json.dumps({"risk_score": risk_score}, indent=2)
+    if min_tests > 0:
+        prompt += (
+            "\n\nSafety floor:\n"
+            + json.dumps(
+                {
+                    "minimum_tests_required": min_tests,
+                    "rule": "If uncertain, select at least this many high-value tests from candidate_tests.",
+                },
+                indent=2,
+            )
+        )
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     api_key = os.getenv("OPENAI_API_KEY")
@@ -208,13 +252,17 @@ def select_tests_llm(
         # Enforce max_tests by truncation. If truncation occurs, caller will still
         # have the LLM's confidence signal; conservative fallbacks are handled elsewhere.
         selected_clean = selected_clean[:max_tests]
+        if len(selected_clean) < min_tests:
+            selected_clean = candidate_tests[:min_tests]
 
-        return TestSelection(
+        result = TestSelection(
             selected_tests=selected_clean,
             confidence=confidence,
             explanation=explanation or "LLM selected tests based on changed files.",
             model=model,
         )
+        _SELECTION_CACHE[cache_key] = result
+        return result
     except Exception as e:
         # Uncertainty fallback.
         return TestSelection(

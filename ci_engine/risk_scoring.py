@@ -23,6 +23,7 @@ from diff_analyzer.parser import FileDiff, ChangeType
 
 
 RiskLevel = Literal["low", "medium", "high", "critical"]
+_RISK_CACHE: dict[str, RiskScoreResult] = {}
 
 
 @dataclass(frozen=True)
@@ -244,7 +245,8 @@ def _openai_base_url() -> str:
 
 
 def _openai_model() -> str:
-    return os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    # Allow a faster/cheaper dedicated model for pre-execution risk scoring.
+    return os.getenv("OPENAI_RISK_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
 
 
 def _risk_prompt(summary: dict[str, Any]) -> str:
@@ -311,6 +313,10 @@ def score_risk_llm(file_diffs: list[FileDiff], timeout_s: float = 20.0) -> RiskS
     - OPENAI_MODEL (default gpt-4o-mini)
     """
     summary = _build_diff_summary(file_diffs)
+    cache_key = json.dumps(summary, sort_keys=True)
+    cached = _RISK_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     prompt = _risk_prompt(summary)
 
     base_url = _openai_base_url().rstrip("/")
@@ -368,7 +374,7 @@ def score_risk_llm(file_diffs: list[FileDiff], timeout_s: float = 20.0) -> RiskS
         confidence = 0.6
     confidence = max(0.0, min(1.0, confidence))
 
-    return RiskScoreResult(
+    result = RiskScoreResult(
         score=score,
         level=level,  # type: ignore[assignment]
         explanation=explanation,
@@ -377,6 +383,8 @@ def score_risk_llm(file_diffs: list[FileDiff], timeout_s: float = 20.0) -> RiskS
         confidence=confidence,
         model=model,
     )
+    _RISK_CACHE[cache_key] = result
+    return result
 
 
 def score_risk(file_diffs: list[FileDiff]) -> RiskScoreResult:
